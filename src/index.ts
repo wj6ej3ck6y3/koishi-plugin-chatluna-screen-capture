@@ -3,15 +3,21 @@ import { Context, Schema } from 'koishi'
 import * as tool from './tool'
 
 export const name = 'chatluna-screen-capture'
-export const inject = ['chatluna']
+export const inject = ['chatluna', 'ffmpeg']
 
 export interface Config {
+  imageFormat: 'jpeg' | 'png' | 'webp'
   maxLongSide: number
   jpegQuality: number
   privacyNotice: string
 }
 
 export const Config: Schema<Config> = Schema.object({
+  imageFormat: Schema.union(['jpeg', 'png', 'webp'])
+    .default('jpeg')
+    .description(
+      '截圖的圖片格式。png 無損但檔案大；webp 檔案小，但部分模型或後端無法解讀。',
+    ),
   maxLongSide: Schema.natural()
     .default(1920)
     .description('回傳圖片的長邊上限（像素），超過就等比縮小；0 表示不縮小。'),
@@ -21,7 +27,7 @@ export const Config: Schema<Config> = Schema.object({
     .step(1)
     .role('slider')
     .default(85)
-    .description('JPEG 壓縮品質，越高越清晰、體積越大。'),
+    .description('jpeg / webp 的壓縮品質，越高越清晰、體積越大；png 不使用。'),
   privacyNotice: Schema.string()
     .role('textarea', { rows: [3, 8] })
     .default(

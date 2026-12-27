@@ -2,7 +2,7 @@ import { tool } from '@langchain/core/tools'
 import type { RunnableConfig } from '@langchain/core/runnables'
 import type { Context, Session } from 'koishi'
 import { z } from 'zod'
-import { capture, describeScreens, listScreens } from './capture'
+import { capture, describeScreens, listScreens, Screen } from './capture'
 import type { Config } from './index'
 
 const TOOL_NAME = 'screen_capture'
@@ -16,15 +16,16 @@ const toolFactory = tool as unknown as (
   opts: { name: string; description: string; schema: unknown },
 ) => any
 
-function toolDescription() {
-  try {
-    return `${BASE_DESC}目前屏幕：${describeScreens(listScreens())}。`
-  } catch {
-    return BASE_DESC
-  }
+function toolDescription(screens: string) {
+  return screens ? `${BASE_DESC}目前屏幕：${screens}。` : BASE_DESC
 }
 
-function createScreenCaptureTool(ctx: Context, config: Config) {
+function createScreenCaptureTool(
+  ctx: Context,
+  config: Config,
+  screensSummary: string,
+  refresh: (screens: Screen[]) => void,
+) {
   return toolFactory(
     async (input: { screen: string }, runnableConfig?: RunnableConfig) => {
       const session: Session | undefined = (runnableConfig?.configurable as any)
@@ -32,7 +33,8 @@ function createScreenCaptureTool(ctx: Context, config: Config) {
       const target = String(input.screen ?? '').trim().toLowerCase()
 
       try {
-        const screens = listScreens()
+        const screens = await listScreens()
+        refresh(screens)
         if (!screens.length) return '沒有偵測到任何屏幕。'
 
         const selected =
@@ -43,7 +45,9 @@ function createScreenCaptureTool(ctx: Context, config: Config) {
           return `屏幕編號 "${target}" 無效。可用：${describeScreens(screens)}，或 "all"。`
         }
 
-        const result = await capture(selected, config)
+        // 由任一提供 ffmpeg 服務的插件給出執行檔路徑
+        const ffmpeg: string = (ctx as any).ffmpeg.executable
+        const result = await capture(selected, config, ffmpeg)
         ctx.logger.info(
           `截取屏幕 ${target}（${result.width}×${result.height}），` +
             `觸發者 ${session ? `${session.platform}:${session.userId}` : '未知'}`,
@@ -57,7 +61,7 @@ function createScreenCaptureTool(ctx: Context, config: Config) {
           {
             type: 'image_url',
             image_url: {
-              url: `data:image/jpeg;base64,${result.data.toString('base64')}`,
+              url: `data:image/${config.imageFormat};base64,${result.data.toString('base64')}`,
             },
           },
         ]
@@ -68,7 +72,7 @@ function createScreenCaptureTool(ctx: Context, config: Config) {
     },
     {
       name: TOOL_NAME,
-      description: toolDescription(),
+      description: toolDescription(screensSummary),
       schema: z.object({
         screen: z.coerce.string().describe(SCREEN_DESC),
       }),
@@ -77,11 +81,17 @@ function createScreenCaptureTool(ctx: Context, config: Config) {
 }
 
 export function apply(ctx: Context, config: Config) {
-  ctx.effect(() =>
-    ctx.chatluna.platform.registerTool(TOOL_NAME, {
+  let summary = ''
+  let active = false
+  let unregister: (() => void) | undefined
+
+  // 重新註冊會清除 ChatLuna 的工具快取，讓說明中的屏幕清單更新
+  const register = () => {
+    unregister?.()
+    unregister = ctx.chatluna.platform.registerTool(TOOL_NAME, {
       description: BASE_DESC,
       selector: () => true,
-      createTool: () => createScreenCaptureTool(ctx, config),
+      createTool: () => createScreenCaptureTool(ctx, config, summary, refresh),
       meta: {
         source: 'extension',
         group: 'screen-capture',
@@ -93,6 +103,25 @@ export function apply(ctx: Context, config: Config) {
           characterScope: 'all',
         },
       },
-    }),
-  )
+    })
+  }
+
+  const refresh = (screens: Screen[]) => {
+    const next = describeScreens(screens)
+    if (!active || next === summary) return
+    summary = next
+    register()
+  }
+
+  ctx.effect(() => {
+    active = true
+    register()
+    listScreens()
+      .then(refresh)
+      .catch((error) => ctx.logger.warn(error))
+    return () => {
+      active = false
+      unregister?.()
+    }
+  })
 }

@@ -1,21 +1,9 @@
-import { createCanvas, loadImage } from '@napi-rs/canvas'
-import { Monitor } from 'node-screenshots'
+import { Backend, CaptureOptions, Screen } from './backends/common'
+import { linux } from './backends/linux'
+import { macos } from './backends/macos'
+import { windows } from './backends/windows'
 
-export interface Screen {
-  /** 給模型使用的屏幕編號，主屏為 1 */
-  index: number
-  x: number
-  y: number
-  width: number
-  height: number
-  primary: boolean
-  monitor: Monitor
-}
-
-export interface CaptureOptions {
-  maxLongSide: number
-  jpegQuality: number
-}
+export type { CaptureOptions, Screen }
 
 export interface CaptureResult {
   data: Buffer
@@ -23,18 +11,22 @@ export interface CaptureResult {
   height: number
 }
 
+const backends: Partial<Record<NodeJS.Platform, Backend>> = {
+  win32: windows,
+  darwin: macos,
+  linux,
+}
+
+function backend() {
+  const found = backends[process.platform]
+  if (!found) throw new Error(`不支援的作業系統：${process.platform}`)
+  return found
+}
+
 /** 主屏排第一，其餘依位置由左到右、由上到下編號 */
-export function listScreens(): Screen[] {
-  return Monitor.all()
-    .map((monitor) => ({
-      index: 0,
-      x: monitor.x(),
-      y: monitor.y(),
-      width: monitor.width(),
-      height: monitor.height(),
-      primary: monitor.isPrimary(),
-      monitor,
-    }))
+export async function listScreens(): Promise<Screen[]> {
+  const screens = await backend().list()
+  return screens
     .sort((a, b) => Number(b.primary) - Number(a.primary) || a.x - b.x || a.y - b.y)
     .map((screen, i) => ({ ...screen, index: i + 1 }))
 }
@@ -45,49 +37,55 @@ export function describeScreens(screens: Screen[]) {
     .join('，')
 }
 
-/** 截取給定的屏幕，多個屏幕時按桌面座標拼成一張，空白處填黑 */
+/** 從 JPEG 的 SOF 區段讀出寬高 */
+function jpegSize(data: Buffer) {
+  let offset = 2
+  while (offset + 9 < data.length && data[offset] === 0xff) {
+    const marker = data[offset + 1]
+    if (marker >= 0xc0 && marker <= 0xc3) {
+      return {
+        width: data.readUInt16BE(offset + 7),
+        height: data.readUInt16BE(offset + 5),
+      }
+    }
+    offset += 2 + data.readUInt16BE(offset + 2)
+  }
+}
+
+function pngSize(data: Buffer) {
+  if (data.length < 24 || data.toString('latin1', 12, 16) !== 'IHDR') return
+  return { width: data.readUInt32BE(16), height: data.readUInt32BE(20) }
+}
+
+/** WebP 有三種子格式，寬高的存放位置各不相同 */
+function webpSize(data: Buffer) {
+  if (data.length < 30 || data.toString('latin1', 8, 12) !== 'WEBP') return
+  const chunk = data.toString('latin1', 12, 16)
+  if (chunk === 'VP8 ') {
+    return {
+      width: data.readUInt16LE(26) & 0x3fff,
+      height: data.readUInt16LE(28) & 0x3fff,
+    }
+  }
+  if (chunk === 'VP8L') {
+    const bits = data.readUInt32LE(21)
+    return { width: (bits & 0x3fff) + 1, height: ((bits >>> 14) & 0x3fff) + 1 }
+  }
+  if (chunk === 'VP8X') {
+    return { width: data.readUIntLE(24, 3) + 1, height: data.readUIntLE(27, 3) + 1 }
+  }
+}
+
+const sizeReaders = { jpeg: jpegSize, png: pngSize, webp: webpSize }
+
+/** 截取給定的屏幕，多個屏幕時按桌面座標拼成一張 */
 export async function capture(
   screens: Screen[],
   options: CaptureOptions,
+  ffmpeg: string,
 ): Promise<CaptureResult> {
-  const shots = await Promise.all(
-    screens.map(async (screen) => {
-      const raw = await screen.monitor.captureImage()
-      const image = await loadImage(await raw.toPng())
-      return { screen, image }
-    }),
-  )
-
-  const left = Math.min(...screens.map((s) => s.x))
-  const top = Math.min(...screens.map((s) => s.y))
-  const right = Math.max(...screens.map((s) => s.x + s.width))
-  const bottom = Math.max(...screens.map((s) => s.y + s.height))
-
-  // 部分系統（如 macOS）座標為邏輯像素，擷取的圖片為實體像素
-  const density = Math.max(...shots.map((s) => s.image.width / s.screen.width))
-  const longSide = Math.max(right - left, bottom - top) * density
-  const shrink =
-    options.maxLongSide > 0 ? Math.min(1, options.maxLongSide / longSide) : 1
-  const scale = density * shrink
-
-  const width = Math.max(1, Math.round((right - left) * scale))
-  const height = Math.max(1, Math.round((bottom - top) * scale))
-  const canvas = createCanvas(width, height)
-  const context = canvas.getContext('2d')
-  context.fillStyle = '#000'
-  context.fillRect(0, 0, width, height)
-  context.imageSmoothingQuality = 'high'
-
-  for (const { screen, image } of shots) {
-    context.drawImage(
-      image,
-      Math.round((screen.x - left) * scale),
-      Math.round((screen.y - top) * scale),
-      Math.round(screen.width * scale),
-      Math.round(screen.height * scale),
-    )
-  }
-
-  const data = await canvas.encode('jpeg', options.jpegQuality)
-  return { data, width, height }
+  const data = await backend().capture(screens, options, ffmpeg)
+  const size = sizeReaders[options.imageFormat](data)
+  if (!size) throw new Error('系統工具沒有回傳有效的圖片。')
+  return { data, ...size }
 }
