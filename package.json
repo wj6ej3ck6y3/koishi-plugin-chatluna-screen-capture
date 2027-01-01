@@ -1,7 +1,7 @@
 {
   "name": "koishi-plugin-chatluna-screen-capture",
   "description": "ChatLuna agent 工具：讓模型截取指定屏幕或跨屏全屏畫面",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "main": "lib/index.js",
   "typings": "lib/index.d.ts",
   "type": "commonjs",
@@ -44,8 +44,7 @@
   },
   "peerDependencies": {
     "koishi": "^4.17.0",
-    "koishi-plugin-chatluna": "^1.4.0",
-    "koishi-plugin-ffmpeg-path": "^2.0.0"
+    "koishi-plugin-chatluna": "^1.4.0"
   },
   "dependencies": {
     "@langchain/core": "^0.3.80",

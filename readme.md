@@ -30,7 +30,7 @@ ChatLuna 擴充插件，註冊 `screen_capture` 工具，讓模型截取**運行
 
 ## 安裝需求
 
-需要安裝並啟用 `koishi-plugin-ffmpeg-path`（提供 `ffmpeg` 服務）。截圖由 FFmpeg 完成，本插件不含原生依賴。需要 Node.js 18 以上。
+啟用任一提供 `ffmpeg` 服務的插件。截圖由 FFmpeg 完成，本插件不含原生依賴。需要 Node.js 18 以上。
 
 ## 平台支援
 
